@@ -2,7 +2,7 @@
 // [Claude Code 연결] dialog with the registration command.
 
 import { listen } from "@tauri-apps/api/event";
-import { api, errText } from "./ipc";
+import { api, errText, type McpInfo } from "./ipc";
 import { parseRef, refText, type ImageItem, type Range, type SheetData } from "./model";
 import { h, modal, toast } from "./ui";
 
@@ -27,6 +27,66 @@ function rangeOf(t: string | null | undefined): Range | null {
   const q = parseRef(b ?? a);
   if (!p || !q) return null;
   return { r1: Math.min(p.r, q.r), c1: Math.min(p.c, q.c), r2: Math.max(p.r, q.r), c2: Math.max(p.c, q.c) };
+}
+
+// ---------- on / off ----------
+
+let info: McpInfo = { server: null, exists: false, enabled: false, bridge: false };
+const listeners: (() => void)[] = [];
+
+export const mcpState = () => info;
+
+/** Called when the on/off state changes (status bar chip, menu check). */
+export function onMcpChange(fn: () => void) {
+  listeners.push(fn);
+}
+
+export async function refreshMcp() {
+  try {
+    info = await api.mcpInfo();
+  } catch {
+    /* browser preview */
+  }
+  listeners.forEach((f) => f());
+}
+
+export async function setMcpEnabled(on: boolean) {
+  try {
+    await api.mcpSetEnabled(on);
+    await refreshMcp();
+    toast(on ? "Claude Code 연결을 켰습니다. Claude가 열린 문서를 편집할 수 있습니다." : "Claude Code 연결을 껐습니다. 열린 문서는 Claude가 읽거나 고칠 수 없습니다.");
+  } catch (e) {
+    toast(errText(e));
+  }
+}
+
+let editPulse: ReturnType<typeof setTimeout> | undefined;
+
+/** Status-bar chip: shows the link state, flashes while Claude edits, opens the dialog. */
+export function mountMcpChip(host: HTMLElement) {
+  const chip = h("button", { class: "mcp-chip", type: "button" });
+  chip.addEventListener("mousedown", (e) => e.preventDefault());
+  chip.addEventListener("click", () => void showMcpDialog());
+  const paint = () => {
+    const on = info.bridge;
+    chip.classList.toggle("on", on);
+    chip.textContent = on ? "● Claude 연결" : "○ Claude 꺼짐";
+    chip.title = on ? "Claude Code가 이 문서를 편집할 수 있습니다 (클릭: 설정)" : "Claude Code 연결이 꺼져 있습니다 (클릭: 켜기)";
+  };
+  onMcpChange(paint);
+  paint();
+  host.append(chip);
+  return {
+    pulse(text: string) {
+      chip.classList.add("busy");
+      chip.textContent = `● ${text}`;
+      clearTimeout(editPulse);
+      editPulse = setTimeout(() => {
+        chip.classList.remove("busy");
+        paint();
+      }, 1500);
+    },
+  };
 }
 
 export function startMcpBridge(host: McpHost) {
@@ -79,6 +139,30 @@ async function handle(host: McpHost, kind: string, p: Record<string, unknown>): 
 
 // ---------- dialog ----------
 
+/** On/off switch with what it means. */
+function switchRow() {
+  const box = h("label", { class: "mcp-switch" });
+  const input = h("input", { type: "checkbox" }) as HTMLInputElement;
+  const text = h("div", {});
+  const paint = () => {
+    input.checked = info.enabled;
+    box.classList.toggle("on", info.bridge);
+    text.replaceChildren(
+      h("b", { text: info.bridge ? "Claude Code 연결 허용: 켜짐" : info.enabled ? "Claude Code 연결 허용: 켜짐 (시작 실패)" : "Claude Code 연결 허용: 꺼짐" }),
+      h("span", {
+        text: info.bridge
+          ? "Claude가 이 창에 열린 문서를 읽고 편집합니다 (app_* 도구). 편집은 실행 취소로 되돌릴 수 있습니다."
+          : "열린 문서는 Claude가 읽거나 고칠 수 없습니다. 파일 도구(read/create/edit_workbook)는 앱과 상관없이 동작합니다.",
+      }),
+    );
+  };
+  input.addEventListener("change", () => void setMcpEnabled(input.checked));
+  onMcpChange(paint);
+  paint();
+  box.append(input, h("span", { class: "mcp-knob" }), text);
+  return box;
+}
+
 function copyRow(label: string, value: string) {
   const code = h("code", { class: "mcp-code", text: value });
   const btn = h("button", { class: "btn", type: "button", text: "복사" });
@@ -90,12 +174,7 @@ function copyRow(label: string, value: string) {
 }
 
 export async function showMcpDialog() {
-  let info: { server: string | null; exists: boolean; bridge: boolean } = { server: null, exists: false, bridge: false };
-  try {
-    info = await api.mcpInfo();
-  } catch {
-    /* browser preview */
-  }
+  await refreshMcp();
   const server = info.server ?? "/Applications/RustSheet.app/Contents/MacOS/rustsheet-mcp";
   const quoted = /\s/.test(server) ? `"${server}"` : server;
   const json = JSON.stringify({ mcpServers: { rustsheet: { command: server, args: [] } } }, null, 2);
@@ -106,11 +185,7 @@ export async function showMcpDialog() {
       class: "hint",
       text: "Claude Code가 RustSheet MCP 서버로 엑셀 파일을 만들고 고치거나, 지금 열린 문서를 화면에서 바로 편집합니다. 한 번 등록하면 모든 프로젝트에서 씁니다.",
     }),
-    h(
-      "div",
-      { class: `mcp-status ${info.bridge ? "on" : ""}` },
-      info.bridge ? "● 앱 연결 대기 중 — Claude Code의 app_* 도구가 이 창의 문서를 편집합니다" : "○ 앱 연결을 시작하지 못했습니다 (파일 도구는 사용 가능)",
-    ),
+    switchRow(),
     copyRow("1. 터미널에서 등록 (권장)", `claude mcp add rustsheet -s user -- ${quoted}`),
     copyRow("또는 프로젝트의 .mcp.json", json),
     h("div", { class: "gsec", text: "2. Claude Code에서 이렇게 요청해 보세요" }),
@@ -131,6 +206,7 @@ export async function showMcpDialog() {
       { class: "hint" },
       "앱: app_status · app_read · app_edit(여러 편집 한 번에, Ctrl+Z로 되돌림) · app_save · open_in_app  /  파일: read_workbook · create_workbook · edit_workbook · convert_file  /  양식: list_templates · template_fields · generate_from_template",
     ),
+    copyRow("Claude Code에서 완전히 제거", "claude mcp remove rustsheet -s user"),
   );
   if (!info.exists && info.server) body.append(h("p", { class: "hint warn", text: `MCP 서버 파일이 없습니다: ${info.server} (개발 실행 중이면 cargo build --bin rustsheet-mcp)` }));
   modal("Claude Code 연결 (MCP)", body, [["닫기", () => {}, true]], { width: 760 });

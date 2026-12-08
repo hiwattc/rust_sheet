@@ -12,7 +12,7 @@ import { api, errText, type TemplateEntry } from "./ipc";
 import { DEFAULT_PT, Sheet, norm, parseRef, refText, uniqueSheetName, type SheetData, type Style } from "./model";
 import * as ops from "./ops";
 import { showArchitecture } from "./about";
-import { showMcpDialog, startMcpBridge } from "./mcp";
+import { mcpState, mountMcpChip, refreshMcp, setMcpEnabled, showMcpDialog, startMcpBridge } from "./mcp";
 import { showGallery, showGenerate, showSaveTemplate, showSpec } from "./templates-ui";
 import { alertBox, askSave, colorMenu, confirmBox, h, menuFrom, modal, promptBox, showMenu, toast, type MenuItem } from "./ui";
 
@@ -542,6 +542,13 @@ function buildMenus() {
         { label: "Claude Code 연결 (MCP)…", action: showMcpDialog },
       ],
     ],
+    [
+      "설정",
+      () => [
+        { label: "Claude Code 연결 허용 (MCP)", checked: mcpState().enabled, action: () => void setMcpEnabled(!mcpState().enabled), disabled: !inTauri },
+        { label: "Claude Code 연결 안내…", action: showMcpDialog },
+      ],
+    ],
   ];
   for (const [label, items] of menus) {
     const b = h("button", { class: "menu-btn", type: "button", text: label });
@@ -1043,6 +1050,8 @@ if (inTauri) {
       if (await confirmDiscard()) await openPath(p);
     })
     .catch(() => {});
+  const chip = mountMcpChip(document.querySelector("footer.bottom")!);
+  void refreshMcp();
   startMcpBridge({
     state: () => {
       grid.commitIfEditing();
@@ -1063,6 +1072,7 @@ if (inTauri) {
         grid.scrollIntoView(focus.r1, focus.c1);
       }
       flashStatus("Claude Code가 편집했습니다 · 되돌리려면 실행 취소");
+      chip.pulse("Claude 편집함");
     },
     save: async (path) => {
       grid.commitIfEditing();

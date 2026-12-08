@@ -44,9 +44,19 @@ export interface GenerateRequest {
   now: string;
 }
 
+export interface McpInfo {
+  server: string | null;
+  exists: boolean;
+  /** Saved setting. */
+  enabled: boolean;
+  /** Listening now. */
+  bridge: boolean;
+}
+
 export const api = {
   readImage: (path: string) => invoke<{ data: string; w: number; h: number; name: string }>("read_image", { path }),
-  mcpInfo: () => invoke<{ server: string | null; exists: boolean; bridge: boolean }>("mcp_info"),
+  mcpInfo: () => invoke<McpInfo>("mcp_info"),
+  mcpSetEnabled: (enabled: boolean) => invoke<boolean>("mcp_set_enabled", { enabled }),
   mcpReply: (id: number, ok: boolean, data: unknown, error?: string) => invoke<void>("mcp_reply", { id, ok, data, error }),
   openFile: (path: string) => invoke<WorkbookData>("open_file", { path }),
   saveFile: (path: string, workbook: WorkbookData, sheet: number) => invoke<void>("save_file", { path, workbook, sheet }),

@@ -6,13 +6,17 @@
 //! The request is relayed to the frontend as the `mcp-request` event; the frontend answers
 //! with the `mcp_reply` command. All workbook logic stays in the client (`sheet_ops`), so the
 //! bridge only moves JSON: `get` (current workbook), `put` (replace, undoable), `save`, `open`.
+//!
+//! The user can turn the link off ([설정] → Claude Code 연결 허용, saved in `settings.json`):
+//! the listener stops and the info file says `{"disabled": true}` so clients can say why.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -22,6 +26,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub const FILE_NAME: &str = "mcp-bridge.json";
+const SETTINGS: &str = "settings.json";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -65,8 +70,89 @@ pub fn info_path(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|d| d.join(FILE_NAME))
 }
 
-/// Start listening; failures only disable the bridge (the app keeps working).
+/// Listener that is running now: its port and stop flag.
+type Running = Mutex<Option<(u16, Arc<AtomicBool>)>>;
+
+fn running() -> &'static Running {
+    static R: OnceLock<Running> = OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+pub fn is_running() -> bool {
+    running().lock().is_ok_and(|r| r.is_some())
+}
+
+/// Saved setting (default on).
+pub fn enabled_setting(app: &AppHandle) -> bool {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .and_then(|d| std::fs::read_to_string(d.join(SETTINGS)).ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v["mcpBridge"].as_bool())
+        .unwrap_or(true)
+}
+
+fn save_setting(app: &AppHandle, on: bool) -> std::io::Result<()> {
+    let dir = app.path().app_data_dir().map_err(std::io::Error::other)?;
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(SETTINGS);
+    let mut v = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(json!({}));
+    v["mcpBridge"] = json!(on);
+    std::fs::write(path, serde_json::to_vec_pretty(&v).unwrap_or_default())
+}
+
+fn write_info(app: &AppHandle, body: &Value) {
+    let Some(path) = info_path(app) else { return };
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
+    if let Err(e) = std::fs::write(&path, serde_json::to_vec(body).unwrap_or_default()) {
+        tracing::warn!(%e, "mcp bridge info not written");
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+/// At startup: listen if the setting allows it, else leave a "disabled" note for clients.
+pub fn init(app: AppHandle) {
+    if enabled_setting(&app) {
+        start(app);
+    } else {
+        write_info(&app, &json!({"disabled": true, "pid": std::process::id()}));
+    }
+}
+
+/// Turn the link on / off now and remember it.
+#[tauri::command]
+pub fn mcp_set_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    save_setting(&app, enabled).map_err(|e| format!("설정을 저장하지 못했습니다: {e}"))?;
+    if enabled {
+        start(app);
+    } else {
+        stop_listener(&app);
+    }
+    Ok(is_running())
+}
+
+fn stop_listener(app: &AppHandle) {
+    let taken = running().lock().ok().and_then(|mut r| r.take());
+    if let Some((port, stop)) = taken {
+        stop.store(true, Ordering::SeqCst);
+        // Wake the blocking accept so the thread sees the flag and exits.
+        let _ = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300));
+    }
+    write_info(app, &json!({"disabled": true, "pid": std::process::id()}));
+    tracing::info!("mcp bridge off");
+}
+
+/// Start listening (no-op if already on); failures only disable the bridge.
 pub fn start(app: AppHandle) {
+    if is_running() {
+        return;
+    }
     let listener = match TcpListener::bind("127.0.0.1:0") {
         Ok(l) => l,
         Err(e) => {
@@ -75,27 +161,23 @@ pub fn start(app: AppHandle) {
         }
     };
     let Ok(port) = listener.local_addr().map(|a| a.port()) else { return };
+    // A new token each time the link is turned on.
     let token = random_token();
-    if let Some(path) = info_path(&app) {
-        let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
-        let info = BridgeInfo { port, token: token.clone(), pid: std::process::id() };
-        match std::fs::write(&path, serde_json::to_vec(&info).unwrap_or_default()) {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-                }
-                tracing::info!(port, "mcp bridge listening");
-            }
-            Err(e) => tracing::warn!(%e, "mcp bridge info not written"),
-        }
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Ok(mut r) = running().lock() {
+        *r = Some((port, stop.clone()));
     }
+    write_info(&app, &serde_json::to_value(BridgeInfo { port, token: token.clone(), pid: std::process::id() }).unwrap_or_default());
+    tracing::info!(port, "mcp bridge listening");
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let (app, token) = (app.clone(), token.clone());
+        for stream in listener.incoming() {
+            if stop.load(Ordering::SeqCst) {
+                break; // listener dropped: port closed
+            }
+            let Ok(stream) = stream else { continue };
+            let (app, token, stop) = (app.clone(), token.clone(), stop.clone());
             std::thread::spawn(move || {
-                if let Err(e) = serve(stream, &app, &token) {
+                if let Err(e) = serve(stream, &app, &token, &stop) {
                     tracing::debug!(%e, "mcp bridge connection");
                 }
             });
@@ -107,13 +189,13 @@ pub fn start(app: AppHandle) {
 pub fn stop(app: &AppHandle) {
     if let Some(path) = info_path(app)
         && let Ok(text) = std::fs::read_to_string(&path)
-        && serde_json::from_str::<BridgeInfo>(&text).is_ok_and(|i| i.pid == std::process::id())
+        && serde_json::from_str::<Value>(&text).is_ok_and(|i| i["pid"].as_u64() == Some(u64::from(std::process::id())))
     {
         let _ = std::fs::remove_file(path);
     }
 }
 
-fn serve(stream: TcpStream, app: &AppHandle, token: &str) -> std::io::Result<()> {
+fn serve(stream: TcpStream, app: &AppHandle, token: &str, stop: &AtomicBool) -> std::io::Result<()> {
     stream.set_read_timeout(Some(TIMEOUT))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut writer = stream;
@@ -122,6 +204,7 @@ fn serve(stream: TcpStream, app: &AppHandle, token: &str) -> std::io::Result<()>
         let reply = match serde_json::from_str::<Request>(&line) {
             Err(e) => json!({"ok": false, "error": format!("bad request: {e}")}),
             Ok(r) if r.token != token => json!({"ok": false, "error": "token mismatch"}),
+            Ok(_) if stop.load(Ordering::SeqCst) => json!({"ok": false, "error": DISABLED}),
             Ok(r) => match relay(app, &r.kind, r.payload) {
                 Ok(data) => json!({"ok": true, "data": data}),
                 Err(e) => json!({"ok": false, "error": e}),
@@ -160,6 +243,8 @@ pub fn mcp_reply(id: u64, ok: bool, data: Option<Value>, error: Option<String>) 
 
 // ---------- client side (used by rustsheet-mcp) ----------
 
+const DISABLED: &str = "RustSheet 앱에서 Claude Code 연결이 꺼져 있습니다. 앱 메뉴 [설정 → Claude Code 연결 허용]을 켜면 app_* 도구를 쓸 수 있습니다. (파일 도구 read_workbook / create_workbook / edit_workbook 등은 그대로 쓸 수 있습니다.)";
+
 /// App data folder as Tauri resolves it for `com.rustsheet.app`, without a Tauri runtime.
 pub fn app_data_dir() -> Option<PathBuf> {
     const ID: &str = "com.rustsheet.app";
@@ -187,7 +272,11 @@ impl Client {
     pub fn connect() -> Result<Self, String> {
         let path = app_data_dir().ok_or("앱 데이터 폴더를 찾을 수 없습니다.")?.join(FILE_NAME);
         let text = std::fs::read_to_string(&path).map_err(|_| "RustSheet 앱이 실행 중이 아닙니다. 앱을 먼저 실행하세요 (open_in_app 도구로 열 수도 있습니다).".to_string())?;
-        let info: BridgeInfo = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        if v["disabled"].as_bool() == Some(true) {
+            return Err(DISABLED.into());
+        }
+        let info: BridgeInfo = serde_json::from_value(v).map_err(|e| format!("{}: {e}", path.display()))?;
         let stream = TcpStream::connect_timeout(&([127, 0, 0, 1], info.port).into(), Duration::from_secs(2))
             .map_err(|_| "RustSheet 앱에 연결할 수 없습니다. 앱이 종료되었으면 다시 실행하세요.".to_string())?;
         stream.set_read_timeout(Some(TIMEOUT + Duration::from_secs(5))).ok();

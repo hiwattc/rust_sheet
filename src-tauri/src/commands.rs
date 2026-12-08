@@ -231,8 +231,9 @@ pub fn mcp_info(app: AppHandle) -> serde_json::Value {
     let exe = std::env::current_exe().ok();
     let name = if cfg!(windows) { "rustsheet-mcp.exe" } else { "rustsheet-mcp" };
     let server = exe.as_ref().and_then(|e| e.parent()).map(|d| d.join(name));
-    let bridge = crate::bridge::info_path(&app).and_then(|p| std::fs::read_to_string(p).ok()).is_some();
+    let bridge = crate::bridge::is_running();
     serde_json::json!({
+        "enabled": crate::bridge::enabled_setting(&app),
         "server": server.as_ref().map(|p| p.display().to_string()),
         "exists": server.as_ref().is_some_and(|p| p.exists()),
         "bridge": bridge,

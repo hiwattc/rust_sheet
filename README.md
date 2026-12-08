@@ -1,5 +1,7 @@
 # RustSheet
 
+[![CI](https://github.com/hiwattc/rust_sheet/actions/workflows/ci.yml/badge.svg)](https://github.com/hiwattc/rust_sheet/actions/workflows/ci.yml)
+
 엑셀(xlsx)과 주고받는 가벼운 시트 편집기. 신청서·보고서 양식을 **자동 생성**해서 엑셀로 내보내는 데 집중했습니다.
 계산식은 없습니다(엑셀 파일의 수식은 계산된 값으로 읽음).
 
@@ -9,6 +11,20 @@
 - CSV/TSV 열기·내보내기 (UTF-8 BOM, CP949 CSV 자동 인식)
 - 엑셀과 복사·붙여넣기(TSV + HTML), 앱 안에서는 서식·병합까지 복사
 - 한글 IME 입력, 실행 취소, 행·열 삽입/삭제, 찾기/바꾸기, 시트 탭, 열 너비 자동 맞춤
+
+## 설치
+
+[Releases](https://github.com/hiwattc/rust_sheet/releases)에서 받습니다.
+
+- **Windows**: `RustSheet_<버전>_x64-setup.exe`. 관리자 권한 없이 현재 사용자에게 설치됩니다. WebView2가 없는 PC는 설치 중에 내려받습니다(Windows 10/11 대부분은 이미 있음).
+- **macOS**: Apple Silicon은 `_aarch64.dmg`, Intel은 `_x64.dmg`. 서명하지 않은 앱이라 처음 실행할 때 오른쪽 클릭 → **열기**를 하거나 `xattr -dr com.apple.quarantine /Applications/RustSheet.app`을 실행합니다.
+
+설치 파일은 GitHub Actions(`.github/workflows/release.yml`)가 `v*` 태그를 올릴 때 만들어 릴리즈에 붙입니다. push할 때마다 `ci.yml`이 Windows·macOS에서 clippy와 테스트를 돌립니다.
+
+```sh
+# 새 버전 릴리즈: package.json · src-tauri/Cargo.toml · tauri.conf.json의 version을 올린 뒤
+git tag v0.1.2 && git push origin v0.1.2
+```
 
 ## 양식 자동 생성
 
@@ -43,6 +59,8 @@ claude mcp add rustsheet -s user -- /Applications/RustSheet.app/Contents/MacOS/r
 | `app_status` · `app_read` · `app_edit` · `app_save` · `open_in_app` | 열린 문서 상태·값 읽기(선택 영역 포함), 편집(시트마다 Ctrl+Z 한 번으로 되돌림), 저장, 파일 열기 |
 | `read_workbook` · `create_workbook` · `edit_workbook` · `convert_file` | 앱 없이 xlsx/csv 읽기·만들기·고치기·변환 |
 | `list_templates` · `template_fields` · `generate_from_template` | 기본 양식 15종·내 템플릿으로 생성 (파일로 저장 또는 앱에 시트 추가) |
+
+**켜기·끄기**: 메뉴 **설정 → Claude Code 연결 허용**(또는 하단 상태 표시줄의 `● Claude 연결` 버튼)으로 앱 연결을 바로 켜고 끕니다. 설정은 저장되어 다음 실행에도 유지됩니다. 끄면 Claude가 열린 문서를 읽거나 고칠 수 없고 `app_*` 도구는 꺼져 있다는 안내를 돌려받습니다. 파일 도구는 앱과 상관없이 동작하며, Claude Code에서 완전히 빼려면 `claude mcp remove rustsheet -s user`. Windows 경로 예: `claude mcp add rustsheet -s user -- "%LOCALAPPDATA%\RustSheet\rustsheet-mcp.exe"` (앱 메뉴의 안내 창이 실제 경로를 보여 줍니다).
 
 편집은 ops 목록 하나로 여러 작업을 한 번에 보냅니다 (`set`, `table`, `style`, `merge`, `width`/`height`, 행·열 삽입·삭제, `freeze`, `print`, `image`, 시트 추가·복사·이름 변경 등 — 전체 목록은 도구 설명에 있음). 예: 머리글 서식·테두리·열 너비까지 표 하나를 `{"op":"table","at":"A3","rows":[...]}` 한 줄로. 앱과는 127.0.0.1의 임의 포트와 토큰(앱 데이터 폴더 `mcp-bridge.json`, 본인만 읽기)으로만 연결하고 외부 네트워크는 쓰지 않습니다. 한 번 호출에 수 ms.
 

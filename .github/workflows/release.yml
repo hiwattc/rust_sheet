@@ -1,0 +1,78 @@
+# Push a tag like v0.1.1 -> build installers and attach them to the GitHub release:
+#   Windows  : RustSheet_<ver>_x64-setup.exe (NSIS, per-user install, Korean/English)
+#   macOS    : RustSheet_<ver>_aarch64.dmg (Apple Silicon), RustSheet_<ver>_x64.dmg (Intel)
+# The app, rustsheet-cli and rustsheet-mcp are all in each installer.
+# Re-run by hand from the Actions tab (workflow_dispatch) with an existing tag.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build (e.g. v0.1.1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+          - name: macos-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.target }}
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Build and upload installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ env.TAG }}
+          releaseName: RustSheet ${{ env.TAG }}
+          releaseBody: |
+            설치 파일은 아래 Assets에 있습니다.
+            - Windows: `RustSheet_*_x64-setup.exe` (관리자 권한 없이 현재 사용자에 설치)
+            - macOS Apple Silicon: `RustSheet_*_aarch64.dmg` / Intel: `RustSheet_*_x64.dmg` (서명하지 않은 앱: 처음엔 오른쪽 클릭 → 열기)
+            Claude Code 연결은 앱 메뉴 [설정 → Claude Code 연결 안내]를 참고하세요.
+          releaseDraft: false
+          prerelease: false
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}

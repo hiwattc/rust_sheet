@@ -50,9 +50,10 @@ pub fn run() {
             commands::read_image,
             commands::mcp_info,
             bridge::mcp_reply,
+            bridge::mcp_set_enabled,
         ])
         .setup(|app| {
-            bridge::start(app.handle().clone());
+            bridge::init(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())
