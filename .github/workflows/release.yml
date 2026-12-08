@@ -13,6 +13,12 @@ on:
       tag:
         description: "Tag to build (e.g. v0.1.1)"
         required: true
+      ref:
+        description: "Source to build (default: the tag), e.g. main for a build-only fix"
+        required: false
+      only:
+        description: "Build just one: windows-x64 / macos-arm64 / macos-x64 (default: all)"
+        required: false
 
 permissions:
   contents: write
@@ -28,40 +34,56 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             bundles: nsis
+            extra: ""
           - name: macos-arm64
             os: macos-latest
             target: aarch64-apple-darwin
             bundles: app,dmg
+            extra: ""
           - name: macos-x64
             os: macos-latest
             target: x86_64-apple-darwin
             bundles: app,dmg
+            # Cross-built Intel binaries are not linker-signed, so ad-hoc signing of the
+            # bundle (with rustsheet-cli / rustsheet-mcp inside) fails: ship it unsigned.
+            extra: --config src-tauri/tauri.unsigned.conf.json
     runs-on: ${{ matrix.os }}
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      SKIP: ${{ github.event.inputs.only != '' && github.event.inputs.only != null && github.event.inputs.only != matrix.name }}
     steps:
+      - name: Skipped (only=${{ github.event.inputs.only }})
+        if: env.SKIP == 'true'
+        run: echo skip
+
       - uses: actions/checkout@v4
+        if: env.SKIP != 'true'
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ github.event.inputs.ref || env.TAG }}
 
       - uses: actions/setup-node@v4
+        if: env.SKIP != 'true'
         with:
           node-version: 22
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+        if: env.SKIP != 'true'
         with:
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
+        if: env.SKIP != 'true'
         with:
           workspaces: src-tauri -> target
           key: ${{ matrix.target }}
 
       - name: npm ci
+        if: env.SKIP != 'true'
         run: npm ci
 
       - name: Build and upload installer
+        if: env.SKIP != 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -75,4 +97,4 @@ jobs:
             Claude Code 연결은 앱 메뉴 [설정 → Claude Code 연결 안내]를 참고하세요.
           releaseDraft: false
           prerelease: false
-          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} ${{ matrix.extra }}
