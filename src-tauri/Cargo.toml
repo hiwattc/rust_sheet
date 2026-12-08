@@ -1,0 +1,53 @@
+[package]
+name = "rustsheet"
+version = "0.1.0"
+description = "Excel-compatible sheet editor for forms and reports"
+edition = "2024"
+default-run = "rustsheet"
+
+[lib]
+# `_lib` suffix avoids a bin/lib name clash on Windows (rust-lang/cargo#8519)
+name = "rustsheet_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "rustsheet"
+path = "src/main.rs"
+
+# Console tool for automation: fill a template with data and write .xlsx without the GUI.
+[[bin]]
+name = "rustsheet-cli"
+path = "src/bin/cli.rs"
+
+# MCP server (stdio) for Claude Code: edit xlsx files and the document open in the app.
+[[bin]]
+name = "rustsheet-mcp"
+path = "src/bin/mcp.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# xlsx write (styles, merges, sizes, print setup)
+rust_xlsxwriter = "0.105"
+# xlsx read: own parser over the OOXML parts (keeps styles, merges, sizes)
+zip = { version = "2", default-features = false, features = ["deflate"] }
+roxmltree = "0.21"
+csv = "1.3"
+encoding_rs = "0.8"
+time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
