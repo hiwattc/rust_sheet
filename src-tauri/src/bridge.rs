@@ -105,15 +105,21 @@ fn save_setting(app: &AppHandle, on: bool) -> std::io::Result<()> {
 fn write_info(app: &AppHandle, body: &Value) {
     let Some(path) = info_path(app) else { return };
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
-    if let Err(e) = std::fs::write(&path, serde_json::to_vec(body).unwrap_or_default()) {
-        tracing::warn!(%e, "mcp bridge info not written");
-        return;
+    match std::fs::write(&path, serde_json::to_vec(body).unwrap_or_default()) {
+        Ok(()) => owner_only(&path),
+        Err(e) => tracing::warn!(%e, "mcp bridge info not written"),
     }
+}
+
+/// The token file is readable by the owner only (Windows: %APPDATA% is already per-user).
+fn owner_only(path: &std::path::Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// At startup: listen if the setting allows it, else leave a "disabled" note for clients.
