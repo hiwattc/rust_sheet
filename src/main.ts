@@ -6,12 +6,13 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { NUMBER_FORMATS, isNumber } from "./format";
-import { Grid } from "./grid";
+import { Grid, ZOOM_MAX, ZOOM_MIN } from "./grid";
 import { I } from "./icons";
 import { api, errText, type TemplateEntry } from "./ipc";
 import { DEFAULT_PT, Sheet, norm, parseRef, refText, uniqueSheetName, type SheetData, type Style } from "./model";
 import * as ops from "./ops";
 import { showArchitecture } from "./about";
+import { showGraphPaper } from "./graph-paper";
 import { mcpState, mountMcpChip, refreshMcp, setMcpEnabled, showMcpDialog, startMcpBridge } from "./mcp";
 import { showGallery, showGenerate, showSaveTemplate, showSpec } from "./templates-ui";
 import { alertBox, askSave, colorMenu, confirmBox, h, menuFrom, modal, promptBox, showMenu, toast, type MenuItem } from "./ui";
@@ -37,6 +38,54 @@ const grid = new Grid($("grid"), {
   onChange: () => setDirty(true),
   onContextMenu: (x, y, kind) => contextMenu(x, y, kind),
   onStatus: (m) => flashStatus(m),
+  onZoom: (z) => zoomChanged(z),
+});
+
+// ---------- zoom ----------
+
+const ZOOM_STEPS = [0.25, 0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
+const zoomBtn = h("button", { class: "zoom-chip", type: "button", title: "확대/축소 (Ctrl+휠, ⌘/Ctrl + = - 0)", text: "100%" });
+
+function zoomChanged(z: number) {
+  zoomBtn.textContent = `${Math.round(z * 100)}%`;
+  try {
+    localStorage.setItem("rs.zoom", String(z));
+  } catch {
+    /* private mode */
+  }
+}
+
+/** Next preset step in or out (Excel-like). */
+function zoomStep(dir: 1 | -1) {
+  const z = grid.zoom;
+  const next = dir > 0 ? ZOOM_STEPS.find((v) => v > z + 0.001) : [...ZOOM_STEPS].reverse().find((v) => v < z - 0.001);
+  grid.setZoom(next ?? (dir > 0 ? ZOOM_MAX : ZOOM_MIN));
+}
+
+function zoomMenu(): MenuItem[] {
+  return [
+    { label: "확대", key: `${MOD}+`, action: () => zoomStep(1) },
+    { label: "축소", key: `${MOD}-`, action: () => zoomStep(-1) },
+    { label: "100%로", key: `${MOD}0`, action: () => grid.setZoom(1) },
+    { sep: true },
+    ...[2, 1.5, 1.25, 1, 0.75, 0.5].map((v) => ({ label: `${v * 100}%`, checked: Math.abs(grid.zoom - v) < 0.005, action: () => grid.setZoom(v) })),
+  ];
+}
+
+document.querySelector("footer.bottom")!.append(zoomBtn);
+{
+  let z0 = 1;
+  try {
+    z0 = Number(localStorage.getItem("rs.zoom")) || 1;
+  } catch {
+    /* private mode */
+  }
+  grid.setZoom(z0);
+}
+zoomBtn.addEventListener("mousedown", (e) => e.preventDefault());
+zoomBtn.addEventListener("click", () => {
+  const r = zoomBtn.getBoundingClientRect();
+  showMenu(r.left, r.top - 8 - 26 * 9, zoomMenu());
 });
 
 const cur = () => doc.sheets[doc.active];
@@ -491,6 +540,7 @@ function buildMenus() {
         { label: "열 너비…", action: () => sizeDialog("col") },
         { label: "행 높이…", action: () => sizeDialog("row") },
         { label: "열 너비 자동 맞춤", action: autofitSelection },
+        { label: "모눈종이 만들기 (정사각형 칸)…", action: () => showGraphPaper(grid) },
         { sep: true },
         {
           label: "글꼴",
@@ -527,6 +577,8 @@ function buildMenus() {
         return [
           { label: frozen ? "틀 고정 취소" : "틀 고정 (현재 셀 위·왼쪽)", action: () => ops.freezeAtActive(grid) },
           { label: "현재 행까지 고정", action: () => ops.freezeTopRow(grid) },
+          { sep: true },
+          { label: `확대/축소 (${Math.round(grid.zoom * 100)}%)`, sub: zoomMenu() },
           { sep: true },
           { label: "단축키 · 도움말", action: shortcutsHelp },
         ];
@@ -717,6 +769,7 @@ function shortcutsHelp() {
     ["F2 · 더블클릭", "셀 내용 고치기"],
     ["Alt+Enter", "셀 안에서 줄 바꿈"],
     ["Esc", "편집 취소"],
+    [`Ctrl+마우스 휠 · ${MOD}+ / ${MOD}- / ${MOD}0`, "확대 · 축소 · 100%로 (트랙패드는 두 손가락 벌리기/오므리기)"],
     [`${MOD}화살표`, "데이터 끝으로 이동 (Shift와 함께: 선택)"],
     [`${MOD}C / X / V`, "복사 / 잘라내기 / 붙여넣기 (엑셀·구글 시트에서 서식·병합·열 너비까지, 알림의 [값만 붙여넣기]로 값만)"],
     [`${MOD}Z / ${isMac ? "⇧⌘Z" : "Ctrl+Y"}`, "실행 취소 / 다시 실행"],
@@ -794,6 +847,7 @@ function contextMenu(x: number, y: number, kind: "cell" | "row" | "col" | "image
       ops.hasMerge(grid) ? { label: "병합 해제", action: () => ops.unmerge(grid) } : { label: "셀 병합", action: toggleMerge },
       { label: "내용 지우기", key: "Delete", action: () => grid.clearValues() },
       { label: "서식 지우기", action: () => ops.clearFormat(grid) },
+      { label: "모눈종이 만들기…", action: () => showGraphPaper(grid) },
       { sep: true },
       { label: "입력 항목 넣기 {{이름}}…", action: () => insertPlaceholder("field") },
       { label: "반복 표 열 넣기 {{@열}}…", action: () => insertPlaceholder("column") },
@@ -924,8 +978,14 @@ function renderTabs() {
   box.replaceChildren();
   doc.sheets.forEach((s, i) => {
     const t = h("button", { class: `tab${i === doc.active ? " on" : ""}`, type: "button", role: "tab", text: s.name, title: s.name });
-    t.addEventListener("mousedown", (e) => e.preventDefault());
-    t.addEventListener("click", () => switchSheet(i));
+    t.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      if (e.button === 0) startTabDrag(e, i, t);
+    });
+    t.addEventListener("click", () => {
+      if (tabDragged) return; // the click that ends a drag
+      switchSheet(i);
+    });
     t.addEventListener("dblclick", () => renameSheet(i));
     t.addEventListener("contextmenu", (e) => {
       e.preventDefault();
@@ -964,6 +1024,98 @@ function duplicateSheet(i: number) {
   switchSheet(i + 1);
 }
 
+// ---------- tab drag (reorder sheets) ----------
+
+let tabDragged = false;
+
+/** Drag a sheet tab left / right to reorder (pointer based: HTML5 drag is taken by file drop). */
+function startTabDrag(down: MouseEvent, from: number, tab: HTMLElement) {
+  const box = $("tabs");
+  const tabs = [...box.querySelectorAll<HTMLElement>(".tab")];
+  const marker = h("div", { class: "tab-drop" });
+  let dragging = false;
+  let to = from;
+  let raf = 0;
+  let lastX = down.clientX;
+  tabDragged = false;
+
+  // Insert position 0..n from the pointer: before the first tab whose middle is right of it.
+  const target = (x: number) => {
+    for (let k = 0; k < tabs.length; k++) {
+      const r = tabs[k].getBoundingClientRect();
+      if (x < r.left + r.width / 2) return k;
+    }
+    return tabs.length;
+  };
+  const place = () => {
+    const br = box.getBoundingClientRect();
+    const edge = to < tabs.length ? tabs[to].getBoundingClientRect().left : tabs[tabs.length - 1].getBoundingClientRect().right;
+    marker.style.left = `${edge - br.left + box.scrollLeft - 1}px`;
+    marker.hidden = to === from || to === from + 1;
+  };
+  // Scroll the tab strip while the pointer is near its ends.
+  const autoscroll = () => {
+    const br = box.getBoundingClientRect();
+    const d = lastX < br.left + 24 ? -12 : lastX > br.right - 24 ? 12 : 0;
+    if (d) {
+      box.scrollLeft += d;
+      to = target(lastX);
+      place();
+    }
+    raf = requestAnimationFrame(autoscroll);
+  };
+  const move = (e: MouseEvent) => {
+    lastX = e.clientX;
+    if (!dragging) {
+      if (Math.abs(e.clientX - down.clientX) < 5) return;
+      dragging = true;
+      tabDragged = true;
+      tab.classList.add("dragging");
+      document.body.classList.add("tab-dragging");
+      box.append(marker);
+      raf = requestAnimationFrame(autoscroll);
+    }
+    tab.style.transform = `translateX(${e.clientX - down.clientX}px)`;
+    to = target(e.clientX);
+    place();
+  };
+  const end = (commit: boolean) => {
+    window.removeEventListener("mousemove", move, true);
+    window.removeEventListener("mouseup", up, true);
+    window.removeEventListener("keydown", key, true);
+    cancelAnimationFrame(raf);
+    marker.remove();
+    tab.classList.remove("dragging");
+    tab.style.transform = "";
+    document.body.classList.remove("tab-dragging");
+    // Let the click that follows mouseup see tabDragged, then clear it.
+    setTimeout(() => (tabDragged = false), 0);
+    if (!dragging) return;
+    if (commit) reorderSheet(from, to);
+  };
+  const up = () => end(true);
+  const key = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      end(false);
+    }
+  };
+  window.addEventListener("mousemove", move, true);
+  window.addEventListener("mouseup", up, true);
+  window.addEventListener("keydown", key, true);
+}
+
+/** Move sheet `from` to insert position `to` (0..n, counted before removal). */
+function reorderSheet(from: number, to: number) {
+  const j = to > from ? to - 1 : to;
+  if (j === from) return;
+  const [s] = doc.sheets.splice(from, 1);
+  doc.sheets.splice(j, 0, s);
+  setDirty(true);
+  switchSheet(j); // the dragged sheet becomes the active one (as in Excel)
+}
+
 function moveSheet(i: number, d: number) {
   const j = i + d;
   if (j < 0 || j >= doc.sheets.length) return;
@@ -990,6 +1142,14 @@ document.addEventListener("keydown", (e) => {
   const k = e.key.toLowerCase();
   const inGrid = e.target === grid.editor;
   const typing = !inGrid && (e.target as HTMLElement).matches?.("input,textarea,select");
+  if (k === "=" || k === "+" || k === "-" || k === "_" || (k === "0" && !e.shiftKey)) {
+    // Zoom works even while typing in the grid (like Excel's view zoom).
+    if (typing) return;
+    e.preventDefault();
+    if (k === "0") grid.setZoom(1);
+    else zoomStep(k === "-" || k === "_" ? -1 : 1);
+    return;
+  }
   if (k === "s") {
     e.preventDefault();
     if (e.shiftKey) saveAs();

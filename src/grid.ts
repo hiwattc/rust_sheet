@@ -50,7 +50,12 @@ export interface GridHooks {
   onChange(): void;
   onContextMenu(x: number, y: number, kind: "cell" | "row" | "col" | "image"): void;
   onStatus(msg: string): void;
+  /** Zoom changed (status bar). */
+  onZoom?(zoom: number): void;
 }
+
+export const ZOOM_MIN = 0.25;
+export const ZOOM_MAX = 4;
 
 type Hit =
   | { kind: "cell"; r: number; c: number }
@@ -169,8 +174,8 @@ export class Grid {
     this.sheet = s;
     this.selImage = null;
     this.updateSpacer();
-    this.scroller.scrollLeft = s.scroll.x;
-    this.scroller.scrollTop = s.scroll.y;
+    this.scrollToX(s.scroll.x);
+    this.scrollToY(s.scroll.y);
     this.placeEditor();
     this.redraw();
     this.hooks.onSelect();
@@ -249,14 +254,14 @@ export class Grid {
     if (c >= s.freezeCols) {
       const left = s.colX(c) - fw;
       const right = s.colX(c2 + 1) - fw;
-      if (left < this.scroller.scrollLeft) this.scroller.scrollLeft = left;
-      else if (right > this.scroller.scrollLeft + viewW) this.scroller.scrollLeft = Math.min(left, right - viewW);
+      if (left < this.sx0) this.scrollToX(left);
+      else if (right > this.sx0 + viewW) this.scrollToX(Math.min(left, right - viewW));
     }
     if (r >= s.freezeRows) {
       const top = s.rowY(r) - fh;
       const bottom = s.rowY(r2 + 1) - fh;
-      if (top < this.scroller.scrollTop) this.scroller.scrollTop = top;
-      else if (bottom > this.scroller.scrollTop + viewH) this.scroller.scrollTop = Math.min(top, bottom - viewH);
+      if (top < this.sy0) this.scrollToY(top);
+      else if (bottom > this.sy0 + viewH) this.scrollToY(Math.min(top, bottom - viewH));
     }
   }
 
@@ -286,13 +291,16 @@ export class Grid {
     const r = this.root.getBoundingClientRect();
     const sw = this.scroller.offsetWidth - this.scroller.clientWidth;
     const sh = this.scroller.offsetHeight - this.scroller.clientHeight;
-    this.W = Math.max(0, Math.floor(r.width - sw));
-    this.H = Math.max(0, Math.floor(r.height - sh));
+    // W / H are in sheet px (screen px / zoom).
+    const pw = Math.max(0, Math.floor(r.width - sw));
+    const ph = Math.max(0, Math.floor(r.height - sh));
+    this.W = pw / this.zoom;
+    this.H = ph / this.zoom;
     const dpr = window.devicePixelRatio || 1;
-    this.canvas.width = Math.floor(this.W * dpr);
-    this.canvas.height = Math.floor(this.H * dpr);
-    this.canvas.style.width = `${this.W}px`;
-    this.canvas.style.height = `${this.H}px`;
+    this.canvas.width = Math.floor(pw * dpr);
+    this.canvas.height = Math.floor(ph * dpr);
+    this.canvas.style.width = `${pw}px`;
+    this.canvas.style.height = `${ph}px`;
     if (this.sheet) {
       this.placeEditor();
       this.draw();
@@ -301,14 +309,14 @@ export class Grid {
 
   private updateSpacer() {
     const s = this.sheet;
-    this.spacer.style.width = `${RH + s.totalW() + 40}px`;
-    this.spacer.style.height = `${CH + s.totalH() + 40}px`;
+    this.spacer.style.width = `${(RH + s.totalW() + 40) * this.zoom}px`;
+    this.spacer.style.height = `${(CH + s.totalH() + 40) * this.zoom}px`;
   }
 
   private onScroll() {
     const s = this.sheet;
     if (!s) return;
-    s.scroll = { x: this.scroller.scrollLeft, y: this.scroller.scrollTop };
+    s.scroll = { x: this.sx0, y: this.sy0 };
     let grow = false;
     if (s.scroll.y + this.H > s.totalH() - 200 && s.rows < MAX_ROWS) {
       s.rows = Math.min(MAX_ROWS, s.rows + 200);
@@ -327,8 +335,15 @@ export class Grid {
   }
 
   private onWheel(e: WheelEvent) {
-    if (e.ctrlKey) return; // pinch / browser zoom
     e.preventDefault();
+    // Ctrl + wheel (and trackpad pinch, which arrives as ctrl + wheel) zooms at the pointer.
+    if (e.ctrlKey || e.metaKey) {
+      const k = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 300 : 1;
+      const dy = Math.max(-200, Math.min(200, e.deltaY * k));
+      const r = this.canvas.getBoundingClientRect();
+      this.setZoom(this.zoom * Math.exp(-dy * 0.0015), e.clientX - r.left, e.clientY - r.top);
+      return;
+    }
     const k = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? this.H : 1;
     let dx = e.deltaX * k;
     let dy = e.deltaY * k;
@@ -343,11 +358,52 @@ export class Grid {
   // ---------- geometry ----------
 
   private get sx0() {
-    return this.shot ? this.shot.sx : this.scroller.scrollLeft;
+    return this.shot ? this.shot.sx : this.scroller.scrollLeft / this.zoom;
   }
   private get sy0() {
-    return this.shot ? this.shot.sy : this.scroller.scrollTop;
+    return this.shot ? this.shot.sy : this.scroller.scrollTop / this.zoom;
   }
+  /** Scroll to sheet coordinates (unzoomed). */
+  private scrollToX(x: number) {
+    this.scroller.scrollLeft = x * this.zoom;
+  }
+  private scrollToY(y: number) {
+    this.scroller.scrollTop = y * this.zoom;
+  }
+
+  /**
+   * Set the zoom, keeping the sheet point under (px, py) — canvas px on screen, default the
+   * top-left of the cells — in place.
+   */
+  setZoom(z: number, px?: number, py?: number) {
+    const zoom = Math.round(clamp(z, ZOOM_MIN, ZOOM_MAX) * 100) / 100;
+    if (!this.sheet) {
+      this.zoom = zoom; // before the first sheet: layout picks it up
+      this.hooks.onZoom?.(zoom);
+      return;
+    }
+    if (zoom === this.zoom) {
+      this.hooks.onZoom?.(zoom);
+      return;
+    }
+    const ax = px ?? RH * this.zoom;
+    const ay = py ?? CH * this.zoom;
+    // Sheet point under the anchor before.
+    const sx = ax / this.zoom - RH + this.sx0;
+    const sy = ay / this.zoom - CH + this.sy0;
+    this.zoom = zoom;
+    this.layout();
+    this.updateSpacer();
+    this.scrollToX(Math.max(0, sx - (ax / zoom - RH)));
+    this.scrollToY(Math.max(0, sy - (ay / zoom - CH)));
+    this.placeEditor();
+    this.draw();
+    this.hooks.onZoom?.(zoom);
+  }
+
+  /** View zoom (1 = 100%). Cell geometry stays in sheet px; drawing, the scroll box and the
+   *  pointer are scaled. */
+  zoom = 1;
 
   /** Set while `snapshot` draws into an offscreen canvas. */
   private shot: { sx: number; sy: number; scale: number } | null = null;
@@ -472,7 +528,7 @@ export class Grid {
     const s = this.sheet;
     if (!s || !this.W) return;
     const ctx = this.ctx;
-    const dpr = this.shot ? this.shot.scale : window.devicePixelRatio || 1;
+    const dpr = this.shot ? this.shot.scale : (window.devicePixelRatio || 1) * this.zoom;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, this.W, this.H);
@@ -1167,7 +1223,7 @@ export class Grid {
 
   private pos(e: MouseEvent) {
     const r = this.canvas.getBoundingClientRect();
-    return { x: e.clientX - r.left, y: e.clientY - r.top };
+    return { x: (e.clientX - r.left) / this.zoom, y: (e.clientY - r.top) / this.zoom };
   }
 
   private onHover(e: MouseEvent) {
@@ -1282,8 +1338,8 @@ export class Grid {
           this.autoScroll = 0;
           return;
         }
-        if (d.kind !== "rows") this.scroller.scrollLeft += dx / 2;
-        if (d.kind !== "cols") this.scroller.scrollTop += dy / 2;
+        if (d.kind !== "rows") this.scroller.scrollLeft += (dx / 2) * this.zoom;
+        if (d.kind !== "cols") this.scroller.scrollTop += (dy / 2) * this.zoom;
         this.extendDrag();
         this.autoScroll = requestAnimationFrame(step);
       };
@@ -1372,8 +1428,11 @@ export class Grid {
     const ta = this.editor;
     const x = clamp(rc.x, RH, this.W);
     const y = clamp(rc.y, CH, this.H);
-    ta.style.left = `${x - 1}px`;
-    ta.style.top = `${y - 1}px`;
+    // The editor is laid out in sheet px and scaled with the view.
+    ta.style.left = `${(x - 1) * this.zoom}px`;
+    ta.style.top = `${(y - 1) * this.zoom}px`;
+    ta.style.transform = this.zoom === 1 ? "" : `scale(${this.zoom})`;
+    ta.style.transformOrigin = "0 0";
     if (ed) {
       ta.style.minWidth = `${rc.w + 1}px`;
       ta.style.minHeight = `${rc.h + 1}px`;
@@ -1636,7 +1695,7 @@ export class Grid {
         e.preventDefault();
         const rows = Math.max(1, Math.floor((this.H - CH) / 22) - 1);
         const r = clamp(s.active.r + (e.key === "PageDown" ? rows : -rows), 0, s.rows - 1);
-        this.scroller.scrollTop += (e.key === "PageDown" ? 1 : -1) * (this.H - CH - 22);
+        this.scroller.scrollTop += (e.key === "PageDown" ? 1 : -1) * (this.H - CH - 22) * this.zoom;
         this.select(r, s.active.c);
         return;
       }

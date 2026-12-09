@@ -199,6 +199,149 @@ await page.mouse.click(p4.x, p4.y);
 await clipEvent("paste", copied);
 check("pasting a cut removes the marquee", !(await marquee()));
 
+// 모눈종이: select B2:F6, 서식 → 모눈종이 만들기, 18px + light lines, one undo step.
+await page.evaluate(() => {
+  const { grid } = window.__rs;
+  grid.select(1, 1, 5, 5);
+});
+const clickText = async (sel, text) => {
+  const ok = await page.evaluate((sel, text) => {
+    const el = [...document.querySelectorAll(sel)].find((e) => e.textContent.trim().startsWith(text));
+    el?.click();
+    return !!el;
+  }, sel, text);
+  await sleep(80);
+  return ok;
+};
+await clickText(".menu-btn", "서식");
+await clickText(".menu .mi-label, .menu *", "모눈종이 만들기");
+await page.evaluate(() => {
+  const inp = document.querySelector('.dialog input[type="number"]');
+  inp.value = "18";
+  inp.dispatchEvent(new Event("input"));
+  [...document.querySelectorAll('.dialog input[type="checkbox"]')].at(-1).click();
+});
+await clickText(".dialog .btn.primary", "적용");
+const gp = await page.evaluate(() => {
+  const s = window.__rs.doc.sheets[window.__rs.doc.active];
+  return {
+    w: [s.colWidth(0), s.colWidth(1), s.colWidth(5), s.colWidth(6)],
+    h: [s.rowHeight(1), s.rowHeight(5), s.rowHeight(6)],
+    line: s.style(3, 3)?.bb?.c,
+    outside: s.style(7, 7)?.bb,
+  };
+});
+check("graph paper makes the selected columns square", gp.w[1] === 18 && gp.w[2] === 18 && gp.w[0] !== 18 && gp.w[3] !== 18, JSON.stringify(gp));
+check("graph paper makes the selected rows square", gp.h[0] === 18 && gp.h[1] === 18 && gp.h[2] !== 18, JSON.stringify(gp));
+check("graph paper lines only inside the area", gp.line === "#D9D9D9" && !gp.outside, JSON.stringify(gp));
+await page.evaluate(() => window.__rs.grid.editor.focus());
+await page.keyboard.down("Meta");
+await page.keyboard.press("z");
+await page.keyboard.up("Meta");
+await sleep(80);
+const undone = await page.evaluate(() => {
+  const s = window.__rs.doc.sheets[window.__rs.doc.active];
+  return { w: s.colWidth(1), h: s.rowHeight(1), line: s.style(3, 3)?.bb?.c ?? null };
+});
+check("one undo restores sizes and lines", undone.w === 72 && undone.h === 22 && undone.line === null, JSON.stringify(undone));
+
+// Sheet tabs: drag left / right to reorder.
+await page.click("#tab-add");
+await page.click("#tab-add");
+await sleep(80);
+const names = () => page.evaluate(() => window.__rs.doc.sheets.map((s) => s.name));
+const tabBox = (i) => page.evaluate((i) => {
+  const r = document.querySelectorAll("#tabs .tab")[i].getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, l: r.left, r: r.right };
+}, i);
+const n0 = await names();
+const dragTab = async (from, x) => {
+  const a = await tabBox(from);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  for (let k = 1; k <= 8; k++) await page.mouse.move(a.x + ((x - a.x) * k) / 8, a.y);
+  await sleep(30);
+  await page.mouse.up();
+  await sleep(80);
+};
+// First tab past the last one.
+await dragTab(0, (await tabBox(2)).r - 2);
+let n1 = await names();
+check("drag first tab to the end", JSON.stringify(n1) === JSON.stringify([n0[1], n0[2], n0[0]]), JSON.stringify({ n0, n1 }));
+const act = await page.evaluate(() => window.__rs.doc.active);
+check("dragged sheet becomes active", act === 2, String(act));
+// Last tab back to the front.
+await dragTab(2, (await tabBox(0)).l + 2);
+n1 = await names();
+check("drag last tab to the front", JSON.stringify(n1) === JSON.stringify(n0), JSON.stringify({ n0, n1 }));
+// A short move is a click, not a reorder; Esc cancels a drag.
+await dragTab(1, (await tabBox(1)).x + 3);
+n1 = await names();
+check("small move does not reorder", JSON.stringify(n1) === JSON.stringify(n0) && (await page.evaluate(() => window.__rs.doc.active)) === 1);
+{
+  const a = await tabBox(0);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(a.x + 120, a.y);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await sleep(80);
+  n1 = await names();
+  check("Esc cancels a tab drag", JSON.stringify(n1) === JSON.stringify(n0), JSON.stringify(n1));
+}
+
+// Zoom: Ctrl + wheel at a point keeps that point, clicks still hit the right cell.
+await page.evaluate(() => window.__rs.grid.setZoom(1));
+{
+  const box = await page.evaluate(() => {
+    const r = document.querySelector(".grid-canvas").getBoundingClientRect();
+    return { x: r.left, y: r.top };
+  });
+  // Pointer over the middle of D6 (col 3, row 5) at 100%.
+  const p = await page.evaluate(() => {
+    const s = window.__rs.doc.sheets[window.__rs.doc.active];
+    return { x: 46 + s.colX(3) + 30, y: 24 + s.rowY(5) + 10 };
+  });
+  await page.mouse.move(box.x + p.x, box.y + p.y);
+  await page.keyboard.down("Control");
+  for (let k = 0; k < 3; k++) await page.mouse.wheel({ deltaY: -100 });
+  await page.keyboard.up("Control");
+  await sleep(100);
+  const z = await page.evaluate(() => window.__rs.grid.zoom);
+  check("ctrl + wheel zooms in", z > 1.4 && z < 1.8, String(z));
+  // The cell under the pointer is still D6: click there.
+  await page.mouse.click(box.x + p.x, box.y + p.y);
+  await sleep(50);
+  const a = await page.evaluate(() => window.__rs.doc.sheets[window.__rs.doc.active].active);
+  check("zoom keeps the cell under the pointer (click hits D6)", a.r === 5 && a.c === 3, JSON.stringify({ a, z }));
+  const chip = await page.evaluate(() => document.querySelector(".zoom-chip").textContent);
+  check("status bar shows the zoom", chip === `${Math.round(z * 100)}%`, chip);
+  // Typing into a cell at zoom: the editor sits on the cell and is scaled.
+  await page.keyboard.type("줌");
+  const ed = await page.evaluate(() => {
+    const e = window.__rs.grid.editor;
+    return { t: e.style.transform, left: parseFloat(e.style.left) };
+  });
+  await page.keyboard.press("Escape");
+  check("editor is scaled with the zoom", ed.t.startsWith("scale("), JSON.stringify(ed));
+  // Snapshot ignores the view zoom.
+  const shotW = await page.evaluate(() => window.__rs.grid.snapshot(window.__rs.doc.sheets[0], { r1: 0, c1: 0, r2: 9, c2: 3 }, 1800).width);
+  check("snapshot is not affected by zoom", shotW > 300 && shotW < 800, String(shotW));
+  // Cmd/Ctrl + 0 back to 100%, Cmd/Ctrl + - steps down.
+  const MOD = process.platform === "darwin" ? "Meta" : "Control";
+  await page.evaluate(() => window.__rs.grid.focus());
+  await page.keyboard.down(MOD);
+  await page.keyboard.press("0");
+  await page.keyboard.up(MOD);
+  const z1 = await page.evaluate(() => window.__rs.grid.zoom);
+  await page.keyboard.down(MOD);
+  await page.keyboard.press("-");
+  await page.keyboard.up(MOD);
+  const z2 = await page.evaluate(() => window.__rs.grid.zoom);
+  check("Mod+0 resets, Mod+- steps to 90%", z1 === 1 && z2 === 0.9, JSON.stringify({ z1, z2 }));
+  await page.evaluate(() => window.__rs.grid.setZoom(1));
+}
+
 console.log(failed ? `${failed} failed` : "all passed");
 await browser.close();
 server.close();

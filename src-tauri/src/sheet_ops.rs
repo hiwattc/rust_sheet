@@ -744,6 +744,40 @@ fn apply_one(wb: &mut Workbook, cur: &mut usize, op: &str, o: &Map<String, Value
             }
             Ok(format!("표 {} ({}행 × {}열)", range_text(&all), h, w))
         }
+        "graph_paper" => {
+            // Square cells over the range's columns and rows; "lines" adds light borders on
+            // sides that have none, so the grid also prints.
+            let m = range_ref(req_str(o, "range")?, sheet)?;
+            let px = o.get("size").and_then(|v| v.as_f64()).unwrap_or(20.0).clamp(4.0, 200.0).round();
+            if (m.c2 - m.c1) > 2000 || (m.r2 - m.r1) > 20000 {
+                return Err(format!("범위가 너무 큽니다: {}", range_text(&m)));
+            }
+            for c in m.c1..=m.c2 {
+                set_size(&mut sheet.col_widths, c, px);
+            }
+            for r in m.r1..=m.r2 {
+                set_size(&mut sheet.row_heights, r, px);
+            }
+            if o.get("lines").and_then(|v| v.as_bool()).unwrap_or(false) {
+                let merges = sheet.merges.clone();
+                let mut cells = Cells::new(sheet);
+                let line = || Some(Border { s: "thin".into(), c: Some("#D9D9D9".into()) });
+                for r in m.r1..=m.r2 {
+                    for c in m.c1..=m.c2 {
+                        if merges.iter().any(|x| x.contains(r, c) && (x.r1 != r || x.c1 != c)) {
+                            continue;
+                        }
+                        let st = cells.get(r, c).s.get_or_insert_with(Style::default);
+                        for side in [&mut st.bt, &mut st.bb, &mut st.bl, &mut st.br] {
+                            if side.is_none() {
+                                *side = line();
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(format!("모눈종이 {} ({}px 칸)", range_text(&m), px))
+        }
         "style" => {
             let m = range_ref(req_str(o, "range")?, sheet)?;
             let p = req(o, "style")?.as_object().ok_or("style은 객체입니다.")?;
@@ -1084,6 +1118,21 @@ mod tests {
         let out = apply(&mut wb, 1, json!([{"op":"rack","at":"B3","source":{"sheet":"대장"}}]).as_array().unwrap(), None).unwrap();
         assert!(out.log[0].contains("ups(R2)"), "{:?}", out.log);
         assert_eq!(wb.sheets[1].merges.len(), before.merges.len());
+    }
+
+    #[test]
+    fn graph_paper_squares_and_keeps_borders() {
+        let mut wb = Workbook { sheets: vec![Sheet::new("S")] };
+        run(&mut wb, json!([
+            {"op":"style","range":"B2","style":{"border":"all","borderStyle":"medium"}},
+            {"op":"graph_paper","range":"A1:C3","size":18,"lines":true}
+        ]));
+        let s = &wb.sheets[0];
+        assert!(s.col_widths.iter().filter(|w| w.i <= 2).all(|w| w.px == 18.0) && s.col_widths.len() == 3);
+        assert!(s.row_heights.iter().all(|h| h.px == 18.0) && s.row_heights.len() == 3);
+        let st = |r: u32, c: u32| s.cells.iter().find(|x| x.r == r && x.c == c).unwrap().s.clone().unwrap();
+        assert_eq!(st(1, 1).bt.unwrap().s, "medium"); // existing border kept
+        assert_eq!(st(0, 0).bb.unwrap().c.as_deref(), Some("#D9D9D9"));
     }
 
     #[test]

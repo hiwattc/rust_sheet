@@ -34,6 +34,7 @@ const OPS_DOC: &str = r##"ops: 순서대로 적용되는 편집 목록. 공통: 
 - {"op":"width","cols":"A:C"|"B"|["A","D"],"px":120|"auto"} / {"op":"height","rows":1|"2:5","px":40}
 - {"op":"insert_rows","at":5,"count":2} / delete_rows / {"op":"insert_cols","at":"C","count":1} / delete_cols
 - {"op":"clear","range":"A1:D9","what":"all|values|styles"} / {"op":"replace","find":"{{이름}}","replace":"홍길동","range":"A1:H40"?}
+- {"op":"graph_paper","range":"A1:AN60","size":20,"lines":false}  모눈종이: 범위의 열·행을 정사각형 칸으로 (lines=true면 테두리 없는 칸에 옅은 회색 선 → 인쇄에도 보임). 도면을 그리기 전에 먼저 깔면 좋음
 - {"op":"freeze","at":"A4"|"none"} / {"op":"print","landscape":true,"fitWidth":true,"center":true}
 - {"op":"image","at":"B20","path":"/abs/shot.png"|"data":"<base64>","width":480?,"height":?,"name":"캡처"?} / {"op":"move_image","id":"img1","at":"D3","width":300} / {"op":"delete_image","id":"img1"}
 - {"op":"add_sheet","name":"요약","index":1?} / copy_sheet {"sheet","name"} / rename_sheet {"sheet"?,"name"} / delete_sheet {"sheet"} / select_sheet {"sheet"}
