@@ -1053,6 +1053,12 @@ if (inTauri) {
   const chip = mountMcpChip(document.querySelector("footer.bottom")!);
   void refreshMcp();
   startMcpBridge({
+    snapshot: (sheet, range, maxPx) => {
+      grid.commitIfEditing();
+      const s = doc.sheets[sheet ?? doc.active];
+      if (!s) throw new Error(`시트가 없습니다: ${(sheet ?? 0) + 1}번`);
+      return grid.snapshot(s, range, maxPx);
+    },
     state: () => {
       grid.commitIfEditing();
       return { sheets: doc.sheets.map((s) => s.toData()), active: doc.active, path: doc.path, dirty: doc.dirty, sel: norm(cur().sel) };

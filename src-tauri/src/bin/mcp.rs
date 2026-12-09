@@ -22,6 +22,8 @@ const INSTRUCTIONS: &str = "RustSheet: 엑셀(xlsx) 양식·보고서를 만들�
 - 사용자가 RustSheet 앱을 열어 두었으면 app_* 도구를 쓰세요: 화면에 바로 보이고 Ctrl+Z로 되돌릴 수 있습니다. 파일만 다룰 때는 read_workbook / create_workbook / edit_workbook.
 - 빠르게: 한 번의 edit 호출에 ops를 여러 개(수십 개도 가능) 넣으세요. 표는 op \"table\" 하나로 머리글 서식·테두리·열 너비까지 됩니다.
 - 신청서·보고서는 먼저 list_templates로 기본 양식을 확인하고 generate_from_template을 쓰면 가장 빠릅니다.
+- 큰 편집(수백 개 op)은 스크립트로 JSON 파일을 만들어 ops_file로 넘기세요. 도면은 box / line / rack op로 (좌표 계산 불필요).
+- 만든 뒤에는 app_screenshot으로 화면을 확인하세요.
 - 셀 주소는 A1 형식, 행 번호는 1부터, 색은 #RRGGBB, 크기는 px(열 기본 72, 행 기본 22), 글꼴 크기는 pt(기본 11, 맑은 고딕).";
 
 const OPS_DOC: &str = r##"ops: 순서대로 적용되는 편집 목록. 공통: "sheet"(이름 또는 1부터 번호, 생략 시 현재 시트; add_sheet/select_sheet 뒤에는 그 시트).
@@ -34,7 +36,13 @@ const OPS_DOC: &str = r##"ops: 순서대로 적용되는 편집 목록. 공통: 
 - {"op":"clear","range":"A1:D9","what":"all|values|styles"} / {"op":"replace","find":"{{이름}}","replace":"홍길동","range":"A1:H40"?}
 - {"op":"freeze","at":"A4"|"none"} / {"op":"print","landscape":true,"fitWidth":true,"center":true}
 - {"op":"image","at":"B20","path":"/abs/shot.png"|"data":"<base64>","width":480?,"height":?,"name":"캡처"?} / {"op":"move_image","id":"img1","at":"D3","width":300} / {"op":"delete_image","id":"img1"}
-- {"op":"add_sheet","name":"요약","index":1?} / copy_sheet {"sheet","name"} / rename_sheet {"sheet"?,"name"} / delete_sheet {"sheet"} / select_sheet {"sheet"}"##;
+- {"op":"add_sheet","name":"요약","index":1?} / copy_sheet {"sheet","name"} / rename_sheet {"sheet"?,"name"} / delete_sheet {"sheet"} / select_sheet {"sheet"}
+그리기 (셀로 그림: 엑셀에서도 그대로, 손으로 고칠 수 있음):
+- {"op":"box","range":"B3:H5","text":"fw-01\n방화벽","fill":"#FF8F8F","color":"#000000","bold":true,"size":9,"line":"thin|medium|thick|dashed|double|none","lineColor":"#262626"}  병합+글자+채우기+테두리 상자
+- {"op":"line","path":["F9","F12","M12"],"style":"medium|thin|thick|dashed|dotted|double","color":"#262626"} 또는 {"from":"F9","to":"M12"}(아래로 간 뒤 옆으로)  셀 경계선 위의 선. 점 F9 = F9 셀의 왼쪽 아래 모서리 → 세로선은 열의 왼쪽 경계, 가로선은 행의 아래 경계. 상자(7~9행) 아래에서 시작하면 9행, 13행에서 시작하는 상자 위에서 끝나면 12행
+- {"op":"rack","at":"B4","source":{"sheet":"장비 대장","range":"A4:Q40"},"racks":["A-01",...]?,"titles":{"A-01":"WEB/WAS"}?,"units":42,"perRow":4,"uHeight":15,"width":150,"legend":true,"colors":{"서버":"#9DC3E6"}?,"columns":{"rack":"랙","u":"위치(U)","name":"호스트명","detail":"모델","type":"구분","status":"상태"}?}  장비 목록에서 랙 실장도(앞면, 42U)를 그림. 장비 목록 대신 "devices":[{"rack":"A-01","u":"38-39","name":"web01","detail":"R650","type":"서버","status":"운영","color"?}]. 같은 자리를 지우고 다시 그리므로 대장이 바뀌면 같은 op를 다시 보내면 됨. 구분으로 색(서버·DB·GPU·스토리지·스위치·보안·UPS), 상태로 글자색"##;
+
+const OPS_FILE_DOC: &str = "ops를 담은 JSON 파일 경로 (배열 또는 {\"ops\":[...]}). 큰 편집은 스크립트로 파일을 만들어 넘기세요. ops와 같이 주면 파일 → ops 순서로 적용.";
 
 fn tools() -> Value {
     let ops_schema = json!({"type": "array", "description": OPS_DOC, "items": {"type": "object"}});
@@ -65,10 +73,22 @@ fn tools() -> Value {
         {
             "name": "app_edit",
             "description": format!("앱에 열린 문서를 바로 편집 (사용자 화면에 즉시 반영, 시트마다 실행 취소 한 번으로 되돌림). 여러 ops를 한 번에 보내세요.\n{OPS_DOC}"),
-            "inputSchema": {"type": "object", "required": ["ops"], "properties": {
+            "inputSchema": {"type": "object", "properties": {
                 "ops": ops_schema,
+                "ops_file": {"type": "string", "description": OPS_FILE_DOC},
                 "focus": {"type": "string", "description": "편집 후 화면에서 선택해 보여 줄 범위 (예: A1:F20)"}
             }}
+        },
+        {
+            "name": "app_screenshot",
+            "description": "앱에 열린 문서의 한 범위를 그림(PNG)으로 받아 결과를 눈으로 확인 (행·열 머리글 포함, 사용자 화면·선택은 그대로). 표·도면·서식을 만든 뒤 확인용으로 쓰세요.",
+            "inputSchema": {"type": "object", "properties": {
+                "sheet": {"description": "시트 이름 또는 1부터 번호 (생략: 현재 시트)"},
+                "range": {"type": "string", "description": "A1:Q40 (생략: 사용 범위 전체, 그림 포함)"},
+                "max_px": {"type": "integer", "description": "긴 변 최대 픽셀 (기본 1600, 400~4000)"},
+                "save": {"type": "string", "description": "PNG를 이 경로에도 저장"}
+            }},
+            "annotations": {"readOnlyHint": true}
         },
         {
             "name": "app_save",
@@ -121,6 +141,7 @@ fn tools() -> Value {
                 "path": {"type": "string"},
                 "sheets": {"type": "array", "items": {"type": "string"}, "description": "시트 이름들 (기본 [\"Sheet1\"])"},
                 "ops": ops_schema,
+                "ops_file": {"type": "string", "description": OPS_FILE_DOC},
                 "overwrite": {"type": "boolean"},
                 "open": {"type": "boolean"}
             }}
@@ -128,9 +149,10 @@ fn tools() -> Value {
         {
             "name": "edit_workbook",
             "description": format!("기존 xlsx(또는 csv)를 열어 ops를 적용하고 저장 (output 생략 시 같은 파일, csv는 xlsx로). 오류가 나면 저장하지 않습니다.\n{OPS_DOC}"),
-            "inputSchema": {"type": "object", "required": ["path", "ops"], "properties": {
+            "inputSchema": {"type": "object", "required": ["path"], "properties": {
                 "path": {"type": "string"},
                 "ops": ops_schema,
+                "ops_file": {"type": "string", "description": OPS_FILE_DOC},
                 "output": {"type": "string"},
                 "open": {"type": "boolean"}
             }}
@@ -184,6 +206,25 @@ fn write_book(wb: &Workbook, p: &Path) -> R<()> {
 }
 
 fn ops_of(a: &Map<String, Value>) -> R<Vec<Value>> {
+    let mut out = vec![];
+    if let Some(f) = arg_str(a, "ops_file") {
+        let p = abs(f);
+        let t = std::fs::read_to_string(&p).map_err(|e| format!("ops_file을 읽지 못했습니다: {} ({e})", p.display()))?;
+        let v: Value = serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| format!("ops_file JSON 오류: {} ({e})", p.display()))?;
+        match v {
+            Value::Array(x) => out.extend(x),
+            Value::Object(mut m) => match m.remove("ops") {
+                Some(Value::Array(x)) => out.extend(x),
+                _ => return Err("ops_file은 배열이거나 {\"ops\":[...]} 형식입니다.".into()),
+            },
+            _ => return Err("ops_file은 배열이거나 {\"ops\":[...]} 형식입니다.".into()),
+        }
+    }
+    out.extend(ops_inline(a)?);
+    Ok(out)
+}
+
+fn ops_inline(a: &Map<String, Value>) -> R<Vec<Value>> {
     match arg(a, "ops") {
         None => Ok(vec![]),
         Some(Value::Array(v)) => Ok(v.clone()),
@@ -375,7 +416,7 @@ fn call(name: &str, a: &Map<String, Value>) -> R<Value> {
         "app_edit" => {
             let ops = ops_of(a)?;
             if ops.is_empty() {
-                return Err("ops가 비어 있습니다.".into());
+                return Err("ops 또는 ops_file이 필요합니다.".into());
             }
             let mut app = App::connect()?;
             let (mut wb, active, v) = app.get()?;
@@ -394,6 +435,43 @@ fn call(name: &str, a: &Map<String, Value>) -> R<Value> {
             }
             msg.push_str(" (사용자는 Ctrl+Z로 되돌릴 수 있음, 저장은 app_save)");
             Ok(text(msg))
+        }
+        "app_screenshot" => {
+            let mut app = App::connect()?;
+            let (wb, active, _) = app.get()?;
+            let sheet = match arg(a, "sheet") {
+                None | Some(Value::Null) => active,
+                Some(Value::Number(n)) => (n.as_u64().unwrap_or(1).max(1) - 1) as usize,
+                Some(v) => {
+                    let name = sheet_ops::value_text(v).unwrap_or_default();
+                    match name.parse::<usize>() {
+                        Ok(n) if !wb.sheets.iter().any(|s| s.name == name) => n.max(1) - 1,
+                        _ => wb.sheets.iter().position(|s| s.name == name).ok_or_else(|| {
+                            format!("시트가 없습니다: {name} (있는 시트: {})", wb.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))
+                        })?,
+                    }
+                }
+            };
+            if sheet >= wb.sheets.len() {
+                return Err(format!("시트 번호가 범위를 벗어났습니다: {} (시트 {}개)", sheet + 1, wb.sheets.len()));
+            }
+            let max_px = arg(a, "max_px").and_then(|v| v.as_u64()).unwrap_or(1600).clamp(400, 4000);
+            let v = app.client.call("screenshot", json!({"sheet": sheet, "range": arg_str(a, "range"), "maxPx": max_px}))?;
+            let png = v["png"].as_str().ok_or("앱이 그림을 보내지 않았습니다.")?;
+            let mut note = format!(
+                "시트 '{}' {} ({}×{}px, 행·열 머리글 포함)",
+                wb.sheets[sheet].name,
+                v["range"].as_str().unwrap_or(""),
+                v["width"].as_u64().unwrap_or(0),
+                v["height"].as_u64().unwrap_or(0)
+            );
+            if let Some(path) = arg_str(a, "save") {
+                let p = abs(path);
+                let bytes = rustsheet_lib::b64::decode(png).ok_or("PNG 디코딩 실패")?;
+                std::fs::write(&p, bytes).map_err(|e| format!("PNG 저장 실패: {} ({e})", p.display()))?;
+                note.push_str(&format!(", 저장: {}", p.display()));
+            }
+            Ok(json!({"content": [{"type": "image", "data": png, "mimeType": "image/png"}, {"type": "text", "text": note}]}))
         }
         "app_save" => {
             let mut app = App::connect()?;

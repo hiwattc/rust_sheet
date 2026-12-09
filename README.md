@@ -57,10 +57,20 @@ claude mcp add rustsheet -s user -- /Applications/RustSheet.app/Contents/MacOS/r
 | 도구 | 하는 일 |
 |---|---|
 | `app_status` · `app_read` · `app_edit` · `app_save` · `open_in_app` | 열린 문서 상태·값 읽기(선택 영역 포함), 편집(시트마다 Ctrl+Z 한 번으로 되돌림), 저장, 파일 열기 |
+| `app_screenshot` | 열린 문서의 한 범위를 PNG로(행·열 머리글 포함). 화면·선택은 건드리지 않고 화면 밖에서 그림 — Claude가 결과를 눈으로 확인 |
 | `read_workbook` · `create_workbook` · `edit_workbook` · `convert_file` | 앱 없이 xlsx/csv 읽기·만들기·고치기·변환 |
 | `list_templates` · `template_fields` · `generate_from_template` | 기본 양식 15종·내 템플릿으로 생성 (파일로 저장 또는 앱에 시트 추가) |
 
 **켜기·끄기**: 메뉴 **설정 → Claude Code 연결 허용**(또는 하단 상태 표시줄의 `● Claude 연결` 버튼)으로 앱 연결을 바로 켜고 끕니다. 설정은 저장되어 다음 실행에도 유지됩니다. 끄면 Claude가 열린 문서를 읽거나 고칠 수 없고 `app_*` 도구는 꺼져 있다는 안내를 돌려받습니다. 파일 도구는 앱과 상관없이 동작하며, Claude Code에서 완전히 빼려면 `claude mcp remove rustsheet -s user`. Windows 경로 예: `claude mcp add rustsheet -s user -- "%LOCALAPPDATA%\RustSheet\rustsheet-mcp.exe"` (앱 메뉴의 안내 창이 실제 경로를 보여 줍니다).
+
+**그리기 op** — 셀로 그리므로 엑셀에서도 그대로 보이고 손으로 고칠 수 있습니다.
+
+- `box`: 병합 + 글자 + 채우기 + 테두리 상자 (`{"op":"box","range":"B3:H5","text":"fw-01","fill":"#FF8F8F"}`)
+- `line`: 셀 경계 위의 선. 점 `F9`는 F9 셀의 왼쪽 아래 모서리 (`{"op":"line","path":["F9","F12","M12"],"style":"double"}`)
+- `rack`: 장비 대장에서 랙 실장도(42U, 앞면)를 그림. 구분으로 색, 상태로 글자색, 범례 포함. 같은 자리를 지우고 다시 그리므로 대장이 바뀌면 같은 op를 다시 보내면 됩니다.
+  `{"op":"rack","at":"B4","source":{"sheet":"장비 대장","range":"A4:Q40"},"perRow":4}`
+
+**큰 편집**은 스크립트로 JSON 파일을 만들어 `ops_file`로 넘깁니다 (`app_edit` · `create_workbook` · `edit_workbook`).
 
 편집은 ops 목록 하나로 여러 작업을 한 번에 보냅니다 (`set`, `table`, `style`, `merge`, `width`/`height`, 행·열 삽입·삭제, `freeze`, `print`, `image`, 시트 추가·복사·이름 변경 등 — 전체 목록은 도구 설명에 있음). 예: 머리글 서식·테두리·열 너비까지 표 하나를 `{"op":"table","at":"A3","rows":[...]}` 한 줄로. 앱과는 127.0.0.1의 임의 포트와 토큰(앱 데이터 폴더 `mcp-bridge.json`, 본인만 읽기)으로만 연결하고 외부 네트워크는 쓰지 않습니다. 한 번 호출에 수 ms.
 

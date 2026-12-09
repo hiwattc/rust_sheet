@@ -631,6 +631,36 @@ fn apply_one(wb: &mut Workbook, cur: &mut usize, op: &str, o: &Map<String, Value
         _ => {}
     }
 
+    if matches!(op, "box" | "line" | "rack") {
+        let si = sheet_index(wb, o.get("sheet"), *cur)?;
+        *cur = si;
+        let source = match o.get("source") {
+            Some(Value::Object(src)) if op == "rack" => {
+                let from = sheet_index(wb, src.get("sheet"), si)?;
+                let sh = &wb.sheets[from];
+                let m = match src.get("range").and_then(|v| v.as_str()) {
+                    Some(r) => range_ref(r, sh)?,
+                    None => Range { r1: 0, c1: 0, r2: sh.used_rows().max(1) - 1, c2: sh.used_cols().max(1) - 1 },
+                };
+                let mut grid = vec![vec![String::new(); (m.c2 - m.c1 + 1) as usize]; (m.r2 - m.r1 + 1) as usize];
+                for c in sh.cells.iter().filter(|c| m.contains(c.r, c.c)) {
+                    grid[(c.r - m.r1) as usize][(c.c - m.c1) as usize] = c.v.clone();
+                }
+                // Header row = first row with text (titles above the table are skipped).
+                let start = grid.iter().position(|r| r.iter().filter(|v| !v.is_empty()).count() >= 3).unwrap_or(0);
+                Some(grid.split_off(start))
+            }
+            _ => None,
+        };
+        let (ops, msg) = crate::draw::expand(op, o, source)?;
+        for x in &ops {
+            let xo = x.as_object().ok_or("내부 오류: op")?;
+            let name = xo.get("op").and_then(|v| v.as_str()).unwrap_or("");
+            apply_one(wb, cur, name, xo, base)?;
+        }
+        return Ok(msg);
+    }
+
     let si = sheet_index(wb, o.get("sheet"), *cur)?;
     *cur = si;
     let new_id = if op == "image" { new_image_id(wb) } else { String::new() };
@@ -695,12 +725,12 @@ fn apply_one(wb: &mut Workbook, cur: &mut usize, op: &str, o: &Map<String, Value
                 style_range(sheet, Range { r2: r0, ..all }, &hs)?;
             }
             if let Some(Value::Object(fmts)) = o.get("formats") {
-                // {"C": "#,##0"} or {"금액": "#,##0"} (by header text)
+                // {"금액": "#,##0"} (header text, checked first: a header like "No" is also a
+                // column name) or {"C": "#,##0"} (column letter inside the table).
                 for (k, v) in fmts {
-                    let col = col_index(k).or_else(|| {
-                        rows.first()?.as_array()?.iter().position(|h| value_text(h).as_deref() == Some(k.as_str())).map(|p| c0 + p as u32)
-                    });
-                    let Some(c) = col else { return Err(format!("formats: 열을 찾을 수 없습니다: {k}")) };
+                    let by_header = rows.first().and_then(|r| r.as_array()).and_then(|r| r.iter().position(|h| value_text(h).as_deref() == Some(k.as_str())));
+                    let col = by_header.map(|p| c0 + p as u32).or_else(|| col_index(k).filter(|c| (all.c1..=all.c2).contains(c)));
+                    let Some(c) = col else { return Err(format!("formats: 표의 머리글이나 표 안의 열 문자가 아닙니다: {k}")) };
                     let mut p = Map::new();
                     p.insert("format".into(), v.clone());
                     let r1 = if header { r0 + 1 } else { r0 };
@@ -983,6 +1013,7 @@ mod tests {
         let s = &wb.sheets[0];
         let get = |r: u32, c: u32| s.cells.iter().find(|x| x.r == r && x.c == c).unwrap();
         assert_eq!(get(0, 0).v, "서버 신청서");
+        assert!(s.used_cols() <= 4, "formats must not reach outside the table");
         assert_eq!(get(0, 0).s.as_ref().unwrap().fs, Some(16.0));
         assert_eq!(s.merges, vec![Range { r1: 0, c1: 0, r2: 0, c2: 3 }]);
         // Table moved down by the inserted row: header at row 4 (index 3).
@@ -998,6 +1029,61 @@ mod tests {
         let bytes = crate::xlsx_write::to_bytes(&wb).unwrap();
         let back = crate::xlsx_read::read(std::io::Cursor::new(bytes)).unwrap();
         assert_eq!(back.sheets[0].merges, wb.sheets[0].merges);
+    }
+
+    #[test]
+    fn formats_prefer_header_over_column_letter() {
+        let mut wb = Workbook { sheets: vec![Sheet::new("S")] };
+        let rows = json!([["No", "금액"], [1, 1000]]);
+        run(&mut wb, json!([{"op":"table","at":"A1","rows":rows,"formats":{"No":"0","B":"#,##0"}}]));
+        let s = &wb.sheets[0];
+        assert_eq!(s.used_cols(), 2);
+        let nf = |c: u32| s.cells.iter().find(|x| x.r == 1 && x.c == c).and_then(|x| x.s.as_ref()).and_then(|st| st.nf.clone());
+        assert_eq!(nf(0).as_deref(), Some("0"));
+        assert_eq!(nf(1).as_deref(), Some("#,##0"));
+        let err = apply(&mut wb, 0, json!([{"op":"table","at":"A5","rows":rows,"formats":{"Z":"0"}}]).as_array().unwrap(), None);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn draws_racks_from_a_ledger() {
+        let mut wb = Workbook { sheets: vec![Sheet::new("대장")] };
+        run(
+            &mut wb,
+            json!([
+                {"op":"set","at":"A1","values":"서버 대장"},
+                {"op":"table","at":"A3","rows":[
+                    ["랙","위치(U)","호스트명","모델","구분","상태"],
+                    ["R1","41-42","web01","R650","서버","운영"],
+                    ["R1","1","sw01","C9300","L2 스위치","교체예정"],
+                    ["R2","10-15","gpu01","XE9680","GPU 서버","운영"],
+                    ["R2","-","ups","APC","UPS","운영"]
+                ]},
+                {"op":"add_sheet","name":"실장도"},
+                {"op":"box","range":"B1:F1","text":"랙 실장도","fill":"#DEEBF7"},
+                {"op":"rack","at":"B3","source":{"sheet":"대장"},"units":42}
+            ]),
+        );
+        let s = &wb.sheets[1];
+        let text = |r: u32, c: u32| s.cells.iter().find(|x| x.r == r && x.c == c).map(|x| x.v.clone()).unwrap_or_default();
+        // Rack header at B3 (row 2), U42 at row 3. web01 spans U42..U41 -> rows 3..4 in column C.
+        assert_eq!(text(2, 1), "R1");
+        assert_eq!(text(3, 1), "42");
+        assert_eq!(text(3, 2), "web01 · R650");
+        assert!(s.merges.contains(&Range { r1: 3, c1: 2, r2: 4, c2: 2 }));
+        // Status is appended, U1 is the last row (3 + 41 = 44).
+        assert_eq!(text(44, 2), "sw01 · C9300 [교체예정]");
+        // Second rack three columns to the right; gpu01 U15..U10 -> rows 30..35.
+        assert_eq!(text(2, 4), "R2");
+        assert!(s.merges.contains(&Range { r1: 30, c1: 5, r2: 35, c2: 5 }));
+        // Box merged with its text.
+        assert_eq!(text(0, 1), "랙 실장도");
+        assert!(s.merges.contains(&Range { r1: 0, c1: 1, r2: 0, c2: 5 }));
+        // Drawing again over the same place leaves the same result (cleared first).
+        let before = s.clone();
+        let out = apply(&mut wb, 1, json!([{"op":"rack","at":"B3","source":{"sheet":"대장"}}]).as_array().unwrap(), None).unwrap();
+        assert!(out.log[0].contains("ups(R2)"), "{:?}", out.log);
+        assert_eq!(wb.sheets[1].merges.len(), before.merges.len());
     }
 
     #[test]

@@ -343,10 +343,62 @@ export class Grid {
   // ---------- geometry ----------
 
   private get sx0() {
-    return this.scroller.scrollLeft;
+    return this.shot ? this.shot.sx : this.scroller.scrollLeft;
   }
   private get sy0() {
-    return this.scroller.scrollTop;
+    return this.shot ? this.shot.sy : this.scroller.scrollTop;
+  }
+
+  /** Set while `snapshot` draws into an offscreen canvas. */
+  private shot: { sx: number; sy: number; scale: number } | null = null;
+
+  /**
+   * Render a range (default: the used range, pictures included) with row/column headers
+   * into a PNG, off screen: the user's view, selection and scroll are untouched.
+   * The picture is scaled so its long side is at most `maxPx`.
+   */
+  snapshot(sheet: Sheet, range: Range | null, maxPx = 1800): { png: string; width: number; height: number; range: Range } {
+    const s = sheet;
+    let rg = range;
+    if (!rg) {
+      const u = s.usedRange();
+      let r2 = u?.r2 ?? 19;
+      let c2 = u?.c2 ?? 9;
+      for (const i of s.images) {
+        r2 = Math.max(r2, s.rowAt(s.rowY(i.r) + i.dy + i.h));
+        c2 = Math.max(c2, s.colAt(s.colX(i.c) + i.dx + i.w));
+      }
+      rg = { r1: 0, c1: 0, r2: Math.min(r2 + 1, s.rows - 1), c2: Math.min(c2 + 1, s.cols - 1) };
+    }
+    const w = RH + s.colX(rg.c2 + 1) - s.colX(rg.c1);
+    const h = CH + s.rowY(rg.r2 + 1) - s.rowY(rg.r1);
+    const scale = Math.max(0.25, Math.min(2, maxPx / Math.max(w, h)));
+    const saved = { sheet: this.sheet, canvas: this.canvas, ctx: this.ctx, W: this.W, H: this.H, fr: s.freezeRows, fc: s.freezeCols };
+    const cv = document.createElement("canvas");
+    cv.width = Math.max(1, Math.round(w * scale));
+    cv.height = Math.max(1, Math.round(h * scale));
+    try {
+      this.sheet = s;
+      this.canvas = cv;
+      this.ctx = cv.getContext("2d")!;
+      this.W = w;
+      this.H = h;
+      s.freezeRows = 0;
+      s.freezeCols = 0;
+      this.shot = { sx: s.colX(rg.c1), sy: s.rowY(rg.r1), scale };
+      this.draw();
+      return { png: cv.toDataURL("image/png"), width: cv.width, height: cv.height, range: rg };
+    } finally {
+      this.shot = null;
+      s.freezeRows = saved.fr;
+      s.freezeCols = saved.fc;
+      this.sheet = saved.sheet;
+      this.canvas = saved.canvas;
+      this.ctx = saved.ctx;
+      this.W = saved.W;
+      this.H = saved.H;
+      this.draw();
+    }
   }
   /** Screen x of the left edge of column c. */
   sx(c: number) {
@@ -420,7 +472,7 @@ export class Grid {
     const s = this.sheet;
     if (!s || !this.W) return;
     const ctx = this.ctx;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = this.shot ? this.shot.scale : window.devicePixelRatio || 1;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, this.W, this.H);
@@ -457,8 +509,10 @@ export class Grid {
       ctx.rect(x1, y1, x2 - x1, y2 - y1);
       ctx.clip();
       if (r1 >= r0 && c1 >= c0) this.drawCells(r0, r1, c0, c1, c0 === 0 ? 0 : c0 === mainC0 ? fc : 0);
-      this.drawSelection();
-      this.drawMarquee();
+      if (!this.shot) {
+        this.drawSelection();
+        this.drawMarquee();
+      }
       this.drawImages(parts[ri][0], parts[ri][1]);
       ctx.restore();
     }
@@ -774,7 +828,7 @@ export class Grid {
         ctx.strokeStyle = "#C4C7C5";
         ctx.strokeRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1);
       }
-      if (this.selImage === img.id) {
+      if (this.selImage === img.id && !this.shot) {
         ctx.save();
         ctx.strokeStyle = C.selLine;
         ctx.lineWidth = 2;

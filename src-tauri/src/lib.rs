@@ -7,6 +7,7 @@
 //! - `template`   : `{{field}}` / `{{@column}}` placeholders, form and table generation
 //! - `builtin`    : built-in request forms and reports
 //! - `sheet_ops`  : batch JSON edits + compact read view (MCP tools)
+//! - `draw`       : box / line / rack-elevation ops made of cells
 //! - `bridge`     : local link from `rustsheet-mcp` to the open document
 
 pub mod b64;
@@ -14,6 +15,7 @@ pub mod bridge;
 pub mod builtin;
 mod commands;
 pub mod csvio;
+pub mod draw;
 pub mod error;
 pub mod model;
 pub mod sheet_ops;

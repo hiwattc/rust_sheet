@@ -13,6 +13,8 @@ export interface McpHost {
   apply(sheets: SheetData[], active: number, focus: Range | null): void;
   save(path: string | null): Promise<string>;
   open(path: string, force: boolean): Promise<void>;
+  /** PNG of a range of sheet `sheet` (default: active sheet, used range), drawn off screen. */
+  snapshot(sheet: number | null, range: Range | null, maxPx: number): { png: string; width: number; height: number; range: Range };
 }
 
 /** Picture bytes are left out of `get` (sent back empty = unchanged) to keep each call small. */
@@ -132,6 +134,10 @@ async function handle(host: McpHost, kind: string, p: Record<string, unknown>): 
     case "open":
       await host.open(String(p.path ?? ""), !!p.force);
       return { ok: true };
+    case "screenshot": {
+      const shot = host.snapshot(p.sheet == null ? null : Number(p.sheet), rangeOf(p.range as string | null), Number(p.maxPx ?? 1800));
+      return { ...shot, png: shot.png.slice(shot.png.indexOf(",") + 1), range: refText(shot.range) };
+    }
     default:
       throw new Error(`unknown request: ${kind}`);
   }

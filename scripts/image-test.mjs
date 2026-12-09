@@ -156,6 +156,22 @@ const round = await page.evaluate(() => {
 });
 check("toData keeps pictures", round);
 
+// Off-screen snapshot (app_screenshot): PNG of a range, view and selection untouched.
+const shot = await page.evaluate(() => {
+  const { grid, doc } = window.__rs;
+  const s = doc.sheets[0];
+  grid.select(5, 5);
+  const before = JSON.stringify(s.sel) + grid.scroller?.scrollTop;
+  const a = grid.snapshot(s, { r1: 0, c1: 0, r2: 9, c2: 3 }, 1800);
+  const b = grid.snapshot(s, null, 400);
+  const after = JSON.stringify(s.sel) + grid.scroller?.scrollTop;
+  return { a: a.png.slice(0, 22), aw: a.width, ah: a.height, bw: b.width, bh: b.height, same: before === after };
+});
+check("snapshot gives a PNG of the range", shot.a === "data:image/png;base64,", JSON.stringify(shot));
+// 4 columns (72px) + row header, 10 rows (22px) + column header, at scale 2 (capped).
+check("snapshot size follows the range", shot.aw > 300 && shot.ah > 200 && Math.max(shot.bw, shot.bh) <= 400, JSON.stringify(shot));
+check("snapshot leaves the view alone", shot.same, JSON.stringify(shot));
+
 console.log(failed ? `${failed} failed` : "all passed");
 await browser.close();
 server.close();
